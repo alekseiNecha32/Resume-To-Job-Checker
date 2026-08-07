@@ -25,6 +25,30 @@ const cleanLine = (line) => {
     return t.trim();
 };
 
+// ALL CAPS = section headers (PROFESSIONAL SUMMARY, TECHNICAL SKILLS, etc.)
+const isSectionHeaderLine = (line) => /^[A-Z][A-Z\s&]+$/.test(line) && line.length < 60;
+
+// Job/project header lines ("Title | Company", "Feb 2024 - Apr 2025") should
+// render without a bullet \u2014 unlike accomplishment sentences, they consistently
+// either use a " | " separator or are a short Month YYYY - Month YYYY range.
+const MONTH_RE =
+    "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)";
+const HEADER_DATE_RE = new RegExp(
+    `^${MONTH_RE}\\.?\\s*(\\d{4})?\\s*[-\u2013\u2014]\\s*(${MONTH_RE}\\.?\\s*\\d{4}|Present|Current)\\.?$`,
+    "i"
+);
+const isDateRangeLine = (line) => {
+    const l = line.trim();
+    return l.length <= 40 && HEADER_DATE_RE.test(l);
+};
+
+const isHeaderLine = (line) => {
+    const l = line.trim();
+    if (l.includes(" | ")) return true;
+    if (isDateRangeLine(l)) return true;
+    return false;
+};
+
 const parseResume = (text) => {
     const rawLines = text
         .split(/\r?\n/)
@@ -37,11 +61,51 @@ const parseResume = (text) => {
     }
 
     const name = lines[0] || "";
-    const contact = [];
-    if (lines[2]) contact.push(lines[2]);
-    if (lines[1]) contact.push(lines[1]);
 
-    const bodyLines = lines.slice(3);
+    // Contact block is everything between the name and the first real section
+    // header \u2014 NOT a hardcoded "lines 2 and 3" guess. That hardcoding was
+    // swallowing the "PROFESSIONAL SUMMARY" header (and silently dropping the
+    // whole summary) whenever the contact info didn't land on exactly 2 lines.
+    let bodyStart = 1;
+    while (bodyStart < lines.length && !isSectionHeaderLine(lines[bodyStart])) {
+        bodyStart++;
+    }
+    const contact = lines.slice(1, bodyStart);
+    const bodyLines = lines.slice(bodyStart);
+
+    // First pass: tag each line as a section boundary or a classified item.
+    const tokens = [];
+    for (const line of bodyLines) {
+        if (isSectionHeaderLine(line)) {
+            tokens.push({ kind: "section", title: line });
+        } else {
+            const cleaned = cleanLine(line);
+            if (cleaned) {
+                tokens.push({
+                    kind: "item",
+                    text: cleaned,
+                    type: isHeaderLine(cleaned) ? "header" : "bullet",
+                });
+            }
+        }
+    }
+
+    // Second pass: a plain line immediately followed by a detected date-range
+    // line is itself a title/role header (e.g. "Software Developer Co-op -
+    // University of Cincinnati IT Solutions Center" followed by "Apr - Aug
+    // 2024"), even though it has no " | " separator of its own to catch it.
+    for (let i = 0; i < tokens.length - 1; i++) {
+        const cur = tokens[i];
+        const next = tokens[i + 1];
+        if (
+            cur.kind === "item" &&
+            cur.type === "bullet" &&
+            next.kind === "item" &&
+            isDateRangeLine(next.text)
+        ) {
+            cur.type = "header";
+        }
+    }
 
     const sections = [];
     let current = {
@@ -54,24 +118,20 @@ const parseResume = (text) => {
         if (current.title && current.items.length) sections.push(current);
     };
 
-    for (const line of bodyLines) {
-        // ALL CAPS = section headers (PROFESSIONAL SUMMARY, TECHNICAL SKILLS, etc.)
-        if (/^[A-Z][A-Z\s&]+$/.test(line) && line.length < 60) {
+    for (const token of tokens) {
+        if (token.kind === "section") {
             push();
             current = {
-                id: line.toLowerCase().replace(/\s+/g, "-"),
-                title: line,
+                id: token.title.toLowerCase().replace(/\s+/g, "-"),
+                title: token.title,
                 items: [],
             };
         } else {
-            const cleaned = cleanLine(line);
-            if (cleaned) {
-                current.items.push({
-                    id: `it-${current.items.length}-${Date.now()}`,
-                    type: "bullet",
-                    text: cleaned,
-                });
-            }
+            current.items.push({
+                id: `it-${current.items.length}-${Date.now()}`,
+                type: token.type,
+                text: token.text,
+            });
         }
     }
     push();

@@ -19,6 +19,29 @@ except ImportError:
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "templates" / "resume"
 
+# How each section should be laid out in a traditional resume, keyed by
+# keywords found in the section's id/title. Order matters: first match wins.
+# Anything unmatched (Experience, Projects, etc.) falls back to "bullets",
+# which is the traditionally-correct layout for accomplishment statements.
+_SECTION_LAYOUT_KEYWORDS = [
+    ("paragraph", ["summary", "objective", "profile"]),
+    ("inline-list", ["skill", "technical", "technolog", "competenc", "language", "tool"]),
+    ("plain-lines", ["education", "certificat", "degree", "license", "award", "honor", "training"]),
+]
+
+
+def classify_section_layout(section: dict) -> str:
+    """
+    Decide how a resume section should render: as a single paragraph,
+    an inline comma-separated list, plain (non-bulleted) lines, or a
+    traditional bulleted list.
+    """
+    key = f"{section.get('id', '')} {section.get('title', '')}".lower()
+    for layout, keywords in _SECTION_LAYOUT_KEYWORDS:
+        if any(kw in key for kw in keywords):
+            return layout
+    return "bullets"
+
 
 class PandocNotAvailableError(Exception):
     """Raised when Pandoc is not installed."""
@@ -83,12 +106,19 @@ def resume_to_markdown(resume_data: dict, template_id: str) -> str:
 
     template = Template(template_str)
 
+    # Attach a layout to each section (paragraph / inline-list / plain-lines /
+    # bullets) so the template can render traditional resume formatting
+    # instead of bulleting every data point on the page.
+    sections = []
+    for section in resume_data.get("sections", []):
+        sections.append({**section, "layout": classify_section_layout(section)})
+
     # Normalize data
     context = {
         "name": resume_data.get("name", "Your Name"),
         "title": resume_data.get("title", ""),
         "contact": resume_data.get("contact", []),
-        "sections": resume_data.get("sections", [])
+        "sections": sections
     }
 
     return template.render(**context)
@@ -312,21 +342,45 @@ def generate_docx_fallback(resume_data: dict, template_id: str) -> bytes:
         run.font.size = Pt(heading2_size)
         run.font.name = font_name
 
-        # Items
-        if section.get("id") == "professional-summary":
+        # Items — layout depends on the kind of section (see classify_section_layout)
+        layout = classify_section_layout(section)
+
+        if layout == "paragraph":
             text = " ".join(i.get("text", "").strip() for i in items if i.get("text"))
             if text:
                 p = doc.add_paragraph()
                 run = p.add_run(text)
                 run.font.name = font_name
                 run.font.size = Pt(body_size)
-        else:
+        elif layout == "inline-list":
+            text = ", ".join(i.get("text", "").strip() for i in items if i.get("text"))
+            if text:
+                p = doc.add_paragraph()
+                run = p.add_run(text)
+                run.font.name = font_name
+                run.font.size = Pt(body_size)
+        elif layout == "plain-lines":
             for it in items:
                 text = (it.get("text") or "").strip()
                 if not text:
                     continue
-                p = doc.add_paragraph(style="List Bullet")
+                p = doc.add_paragraph()
                 run = p.add_run(text)
+                run.font.name = font_name
+                run.font.size = Pt(body_size)
+        else:  # bullets — Experience, Projects, and anything unrecognized
+            for it in items:
+                text = (it.get("text") or "").strip()
+                if not text:
+                    continue
+                if it.get("type") == "header":
+                    # Job title / company / date range line: no bullet, bold
+                    p = doc.add_paragraph()
+                    run = p.add_run(text)
+                    run.bold = True
+                else:
+                    p = doc.add_paragraph(style="List Bullet")
+                    run = p.add_run(text)
                 run.font.name = font_name
                 run.font.size = Pt(body_size)
 
