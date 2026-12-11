@@ -11,12 +11,7 @@ from app.services.suggestion_safety import enforce_no_fake_metrics
 smart_bp = Blueprint("smart", __name__, url_prefix="/api/smart")
 logger = logging.getLogger(__name__)
 
-_HEADER_USER_ID = "X-User-Id"
 _HEADER_AUTH = "Authorization"
-
-def get_user_id():
-    return request.headers.get(_HEADER_USER_ID)
-
 
 
 def _resume_json_to_text(resume_json: dict) -> str:
@@ -132,9 +127,7 @@ JSON only.
 
 
 def _resolve_uid(supabase):
-    uid = request.headers.get(_HEADER_USER_ID)
-    if uid:
-        return uid
+    # Identity comes only from a verified token, never from a client-supplied header.
     auth = request.headers.get(_HEADER_AUTH) or ""
     if not auth.lower().startswith("bearer "):
         return None
