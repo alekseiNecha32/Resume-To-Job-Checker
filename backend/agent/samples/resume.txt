@@ -1,0 +1,18 @@
+Jordan Sample
+jordan@example.com
+
+EDUCATION
+BS Computer Science, Example State University, expected 2027
+
+EXPERIENCE
+Software Developer Intern, Example Corp
+Made API endpoints in Python and Flask for the customer portal
+Fixed slow SQL queries, cutting report load time by 40%
+Helped write tests for the billing service
+
+PROJECTS
+Study Planner: React and Node.js web app used by 50 students
+Image Sorter: trained a scikit-learn model to label photos
+
+SKILLS
+Python, JavaScript, SQL, React, Node.js, Flask, Docker, Git
