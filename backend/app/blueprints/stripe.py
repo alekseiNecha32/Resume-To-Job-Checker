@@ -1,5 +1,4 @@
 import os
-import json
 import stripe
 from flask import Blueprint, request, jsonify, current_app
 from supabase import create_client
@@ -57,7 +56,8 @@ def _resolve_user_id(req):
         except Exception as e:
             current_app.logger.warning("supabase get_user failed: %s", type(e).__name__)
 
-    return req.headers.get("X-User-Id")
+    # Never fall back to a client-supplied header: only a verified token proves identity.
+    return None
 
 
 @stripe_bp.post("/checkout")
@@ -230,11 +230,16 @@ def webhook():
     sig_header = request.headers.get("Stripe-Signature")
     event = None
 
+    # Unsigned events must never be processed: anyone could forge a payment.
+    if not STRIPE_WEBHOOK_SECRET:
+        current_app.logger.error("STRIPE_WEBHOOK_SECRET is not set; rejecting webhook")
+        return jsonify({"error": "webhook_not_configured"}), 501
+    if not sig_header:
+        current_app.logger.warning("Webhook rejected: missing Stripe-Signature header")
+        return jsonify({"error": "invalid_webhook"}), 400
+
     try:
-        if STRIPE_WEBHOOK_SECRET and sig_header:
-            event = stripe.Webhook.construct_event(payload, sig_header, STRIPE_WEBHOOK_SECRET)
-        else:
-            event = json.loads(payload)
+        event = stripe.Webhook.construct_event(payload, sig_header, STRIPE_WEBHOOK_SECRET)
     except Exception:
         current_app.logger.exception("Webhook signature verification failed")
         return jsonify({"error": "invalid_webhook"}), 400
@@ -437,6 +442,14 @@ def sync_subscription():
         subscription_id = session.subscription
         mode = session.mode
         metadata = dict(session.metadata or {})
+
+        if metadata.get("user_id") != user_id:
+            current_app.logger.warning("Sync rejected: checkout session belongs to another user")
+            return jsonify({"error": "forbidden"}), 403
+
+        # "no_payment_required" covers fully discounted checkouts.
+        if getattr(session, "payment_status", None) not in ("paid", "no_payment_required"):
+            return jsonify({"error": "payment_not_completed", "message": "Payment has not been completed"}), 402
 
         if mode == "payment":
             try:
