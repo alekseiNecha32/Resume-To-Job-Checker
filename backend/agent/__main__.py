@@ -2,6 +2,7 @@
 
     python -m agent
     python -m agent --resume my_resume.txt --job my_job.txt
+    python -m agent --with-score     (also gives it the app's ML match score tool)
 """
 import argparse
 import os
@@ -40,12 +41,20 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m agent", description="Tailor a resume to a job.")
     parser.add_argument("--resume", default=SAMPLES / "resume.txt", help="resume text file")
     parser.add_argument("--job", default=SAMPLES / "job.txt", help="job description text file")
+    parser.add_argument("--with-score", action="store_true", help="use the app's ML match score")
     args = parser.parse_args()
     resume, job = read_text(args.resume), read_text(args.job)
 
+    score_fn = None
+    if args.with_score:
+        # Stops a harmless scikit-learn warning on Windows about counting CPU cores.
+        os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 1))
+        from agent.scoring import ml_score
+        score_fn = ml_score
+
     trace = Trace()
     print("Working...")
-    result = run_agent(make_client(), resume, job, trace)
+    result = run_agent(make_client(), resume, job, trace, score_fn=score_fn)
 
     for number, suggestion in enumerate(result.suggestions, start=1):
         print(f"\nSuggestion {number}")
@@ -54,6 +63,8 @@ def main():
         print(f"  Why:    {suggestion['reason']}")
 
     print(f"\n{result.answer}")
+    if result.score_before is not None:
+        print(f"\nMatch score: {result.score_before} -> {result.score_after}")
     print(
         f"\nStatus: {result.status} | Steps: {result.steps} | Tokens: {result.tokens} "
         f"| Rejected by guardrail: {result.rejected}"
