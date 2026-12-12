@@ -2,7 +2,7 @@
 
 A small AI agent that tailors a resume to a job without making things up. It is built directly
 on the OpenAI API, with no agent framework. It runs from the terminal, and in the app behind
-`POST /api/agent/tailor`, which is off unless your user id is in `AGENT_USERS`.
+`POST /api/agent/tailor`, which is off unless `AGENT_ENABLED` is `true`, and only for paying users.
 
 ## Run it
 
@@ -66,11 +66,21 @@ which the ML phrase finder never extracts. The gaps come back from `check_match_
 automatically by `scoring.py`: words the resume has, words in the job title, and standard English
 stop words are removed. Nothing is fitted to one job, and Smart Analysis results are unchanged.
 
-The endpoint never reads or changes credits or payments, and keeps the trace in memory
-(`MemoryTrace`) so resume text is not written to disk. Logs only hold numbers and tool names.
+Who can use the endpoint:
 
-To try it in production: set `AGENT_USERS` to your Supabase user id in Cloud Run, then call the
-endpoint with your login token, `resume_text`, `job_text` and optionally `job_title`.
+| Check | If it fails |
+|---|---|
+| `AGENT_ENABLED` is `true` (one switch for everyone) | 404 |
+| Logged in (the same token check as Smart Analysis) | 401 |
+| Paying user: `profiles.subscription_status` is `active` or `cancelling`, or a row in `purchases` with `amount_cents > 0` (promo codes are saved with 0) | 402 |
+| The payment status could be read | 503, and the agent does not run |
+
+The payment check only reads rows that the existing payment code in `stripe.py` writes. It
+never changes credits, subscriptions or purchases, and no credit is used. The trace is kept in
+memory (`MemoryTrace`) so resume text is not written to disk. Logs only hold numbers and tool names.
+
+To turn it on in production: set `AGENT_ENABLED=true` in Cloud Run. Set it to anything else, or
+remove it, to turn the agent off for everyone.
 
 ## What the evals showed
 
