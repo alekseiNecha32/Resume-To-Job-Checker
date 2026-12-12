@@ -281,3 +281,32 @@ export async function syncSubscription(sessionId) {
   if (!res.ok) throw new Error(data?.message || data?.error || `Failed to sync subscription (${res.status})`);
   return data;
 }
+
+// AI agent. getAgentStatus never throws: on any problem the agent button stays hidden.
+export async function getAgentStatus() {
+  try {
+    const headers = await authHeaders();
+    const res = await fetch(`${API_BASE}/agent/status`, { headers });
+    if (!res.ok) return { enabled: false, allowed: false };
+    const data = await res.json();
+    return { enabled: data?.enabled === true, allowed: data?.allowed === true };
+  } catch {
+    return { enabled: false, allowed: false };
+  }
+}
+
+export async function runAgent({ resumeText, jobText, jobTitle }) {
+  const headers = await authHeaders();
+  const res = await fetch(`${API_BASE}/agent/tailor`, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify({ resume_text: resumeText, job_text: jobText, job_title: jobTitle }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (data?.message) throw new Error(data.message);
+    if (res.status === 401) throw new Error("Please log in again to use the AI agent.");
+    throw new Error("The AI agent is not available right now. Please try again later.");
+  }
+  return data;
+}

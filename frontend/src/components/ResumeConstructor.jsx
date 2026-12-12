@@ -8,6 +8,7 @@ import {
 import { useMe } from "../context/MeContext.jsx";
 import ResumePreview from "./ResumePreview";
 import SuggestionsPanel from "./SuggestionsPanel";
+import AgentPanel from "./AgentPanel";
 import TemplateSelectionModal from "./TemplateSelectionModal";
 import "../styles/resume.css";
 
@@ -599,6 +600,14 @@ export default function ResumeConstructor() {
                                 </div>
                             </div>
                         </div>
+
+                        {/* Hidden unless the AI agent is switched on in the backend */}
+                        <AgentPanel
+                            resumeText={rawResume}
+                            jobText={jobText}
+                            jobTitle={jobTitle}
+                            onAccept={handleAcceptSuggestion}
+                        />
 
                         <div className="ats-suggestions-card">
                             <div className="ats-sugg-header">

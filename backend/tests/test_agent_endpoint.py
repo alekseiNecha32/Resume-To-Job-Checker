@@ -188,6 +188,27 @@ class TailorEndpointTests(unittest.TestCase):
         self.assertEqual(data["suggestions"][0]["new"], "Designed Python APIs")
         self.assertIn("check_match_score", self.model.offered_tools)
 
+    def status(self, token="Bearer good-token", enabled="true"):
+        headers = {"Authorization": token} if token else {}
+        with patch.dict(os.environ, {"AGENT_ENABLED": enabled}):
+            return self.client.get("/api/agent/status", headers=headers)
+
+    def test_status_when_switched_off(self):
+        self.assertEqual(self.status(enabled="").get_json(), {"enabled": False, "allowed": False})
+
+    def test_status_for_a_paying_user(self):
+        self.assertEqual(self.status().get_json(), {"enabled": True, "allowed": True})
+
+    def test_status_for_a_user_who_never_paid_or_is_logged_out(self):
+        self.assertFalse(self.status(token=None).get_json()["allowed"])
+        self.login(SOMEONE_ELSE)
+        self.assertFalse(self.status().get_json()["allowed"])
+
+    def test_status_never_fails(self):
+        self.supabase.table = MagicMock(side_effect=RuntimeError("database down"))
+        response = self.status()
+        self.assertEqual((response.status_code, response.get_json()["allowed"]), (200, False))
+
     def test_never_changes_credits_or_anything_in_the_database(self):
         self.assertEqual(self.post().status_code, 200)
         self.assertEqual(self.supabase.writes, [])

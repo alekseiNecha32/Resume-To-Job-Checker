@@ -54,12 +54,32 @@ def _is_paying_user(supabase, uid):
     return bool(paid)
 
 
+def _agent_enabled():
+    return os.getenv("AGENT_ENABLED", "").strip().lower() == "true"
+
+
+@agent_bp.get("/status")
+def status():
+    """Tells the website whether to show the agent button. Read only, and never fails:
+    on any problem it answers "not allowed", so the website just hides the button."""
+    if not _agent_enabled():
+        return jsonify({"enabled": False, "allowed": False}), 200
+    try:
+        supabase = _make_supabase()
+        uid = _resolve_uid(supabase) if supabase else None
+        allowed = bool(uid) and _is_paying_user(supabase, uid)
+    except Exception:
+        logger.exception("agent status check failed")
+        allowed = False
+    return jsonify({"enabled": True, "allowed": allowed}), 200
+
+
 @agent_bp.route("/tailor", methods=["POST", "OPTIONS"])
 def tailor():
     if request.method == "OPTIONS":
         return ("", 204)
 
-    if os.getenv("AGENT_ENABLED", "").strip().lower() != "true":
+    if not _agent_enabled():
         return jsonify({"error": "not_found"}), 404
 
     supabase = _make_supabase()
