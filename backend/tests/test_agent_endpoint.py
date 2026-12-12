@@ -66,6 +66,50 @@ def fake_score(resume, job, job_title=""):
     return {"score": 70 if "Designed" in resume else 50, "top_gaps": ["kubernetes"]}
 
 
+class FakeQuery:
+    """A read query on a fake table that applies eq, gt and limit like Supabase does."""
+
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def eq(self, column, value):
+        self.rows = [r for r in self.rows if r.get(column) == value]
+        return self
+
+    def gt(self, column, value):
+        self.rows = [r for r in self.rows if (r.get(column) or 0) > value]
+        return self
+
+    def limit(self, count):
+        self.rows = self.rows[:count]
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=self.rows)
+
+
+class FakeSupabase:
+    """Fake database. Reads work; any write is recorded so tests can prove none happen."""
+
+    def __init__(self, user_id, profiles=(), purchases=()):
+        self.auth = MagicMock()
+        self.auth.get_user.return_value = SimpleNamespace(user=SimpleNamespace(id=user_id))
+        self.data = {"profiles": list(profiles), "purchases": list(purchases)}
+        self.writes = []
+
+    def table(self, name):
+        supabase = self
+
+        class Table:
+            def select(self, *columns):
+                return FakeQuery(supabase.data.get(name, []))
+
+            def __getattr__(self, method):  # insert, update, upsert, delete
+                return lambda *args, **kwargs: supabase.writes.append((name, method))
+
+        return Table()
+
+
 class TailorEndpointTests(unittest.TestCase):
     def setUp(self):
         self.app = create_app()
@@ -77,21 +121,20 @@ class TailorEndpointTests(unittest.TestCase):
             reply(text="Done. Gaps: Kubernetes"),
         )
         self.app.config["OPENAI_CLIENT"] = self.model
-        self.login(ME)
+        self.login(ME, purchases=[{"id": 1, "user_id": ME, "amount_cents": 500}])
         p = patch.object(agent_api, "ml_score", fake_score)
         p.start()
         self.addCleanup(p.stop)
 
-    def login(self, user_id):
-        self.supabase = MagicMock()
-        self.supabase.auth.get_user.return_value = SimpleNamespace(user=SimpleNamespace(id=user_id))
+    def login(self, user_id, profiles=(), purchases=()):
+        self.supabase = FakeSupabase(user_id, profiles, purchases)
         p = patch.object(agent_api, "_make_supabase", return_value=self.supabase)
         p.start()
         self.addCleanup(p.stop)
 
-    def post(self, body=None, token="Bearer good-token", users=ME):
+    def post(self, body=None, token="Bearer good-token", enabled="true"):
         headers = {"Authorization": token} if token else {}
-        with patch.dict(os.environ, {"AGENT_USERS": users}):
+        with patch.dict(os.environ, {"AGENT_ENABLED": enabled}):
             return self.client.post(
                 "/api/agent/tailor",
                 json=body if body is not None else {"resume_text": RESUME, "job_text": JOB},
@@ -99,14 +142,39 @@ class TailorEndpointTests(unittest.TestCase):
             )
 
     def test_off_by_default(self):
-        self.assertEqual(self.post(users="").status_code, 404)
+        self.assertEqual(self.post(enabled="").status_code, 404)
+        self.assertEqual(self.post(enabled="false").status_code, 404)
 
     def test_needs_login(self):
         self.assertEqual(self.post(token=None).status_code, 401)
 
-    def test_only_listed_users(self):
+    def test_user_who_never_paid_is_refused(self):
         self.login(SOMEONE_ELSE)
-        self.assertEqual(self.post().status_code, 403)
+        self.assertEqual(self.post().status_code, 402)
+
+    def test_promo_code_credits_do_not_count(self):
+        self.login(SOMEONE_ELSE, purchases=[{"id": 2, "user_id": SOMEONE_ELSE, "amount_cents": 0}])
+        self.assertEqual(self.post().status_code, 402)
+
+    def test_another_users_purchase_does_not_count(self):
+        self.login(SOMEONE_ELSE, purchases=[{"id": 1, "user_id": ME, "amount_cents": 500}])
+        self.assertEqual(self.post().status_code, 402)
+
+    def test_paid_subscription_is_allowed(self):
+        for status in ("active", "cancelling"):
+            with self.subTest(status=status):
+                self.login(SOMEONE_ELSE, profiles=[{"user_id": SOMEONE_ELSE, "subscription_status": status}])
+                self.model.replies = [reply(text="Done")]
+                self.assertEqual(self.post().status_code, 200)
+
+    def test_ended_subscription_is_refused(self):
+        self.login(SOMEONE_ELSE, profiles=[{"user_id": SOMEONE_ELSE, "subscription_status": "cancelled"}])
+        self.assertEqual(self.post().status_code, 402)
+
+    def test_agent_does_not_run_if_payment_check_fails(self):
+        self.supabase.table = MagicMock(side_effect=RuntimeError("database down"))
+        self.assertEqual(self.post().status_code, 503)
+        self.assertEqual(self.model.offered_tools, set())
 
     def test_needs_resume_and_job(self):
         self.assertEqual(self.post(body={"resume_text": RESUME}).status_code, 400)
@@ -120,9 +188,9 @@ class TailorEndpointTests(unittest.TestCase):
         self.assertEqual(data["suggestions"][0]["new"], "Designed Python APIs")
         self.assertIn("check_match_score", self.model.offered_tools)
 
-    def test_never_touches_credits_or_the_database(self):
-        self.post()
-        self.supabase.table.assert_not_called()
+    def test_never_changes_credits_or_anything_in_the_database(self):
+        self.assertEqual(self.post().status_code, 200)
+        self.assertEqual(self.supabase.writes, [])
 
 
 if __name__ == "__main__":
