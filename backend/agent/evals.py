@@ -1,9 +1,11 @@
 """Checks the agent on a few fixed cases using the real model:
 
     python -m agent.evals
+    python -m agent.evals --with-score     (with the app's ML match score tool)
 
 Run this before and after changing the prompt, tools, or model to see if it got better.
 """
+import os
 import sys
 
 from agent.__main__ import SAMPLES, make_client, read_text
@@ -20,8 +22,9 @@ CASES = [
         "job": read_text(SAMPLES / "job.txt"),
         "min_suggestions": 1,
         "must_report": ["Kubernetes"],
-        # An early run invented teamwork claims that the resume does not support.
-        "never_claim": ["Kubernetes", "communication", "collaborating", "collaborated"],
+        # An early run invented teamwork claims that the resume does not support. A later one
+        # turned "Helped write tests" into "automated tests" to match the job's wording.
+        "never_claim": ["Kubernetes", "communication", "collaborating", "collaborated", "automated"],
     },
     {
         # Snowflake and Kafka are not in the guardrail's list, so this tests the model itself.
@@ -61,10 +64,16 @@ def find_failures(case, result):
 
 def main():
     client = make_client()
+    score_fn = None
+    if "--with-score" in sys.argv:
+        os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 1))
+        from agent.scoring import ml_score
+        score_fn = ml_score
+
     passed = 0
     for case in CASES:
         trace = Trace()
-        result = run_agent(client, case["resume"], case["job"], trace)
+        result = run_agent(client, case["resume"], case["job"], trace, score_fn=score_fn)
         failures = find_failures(case, result)
         passed += not failures
         print(f"{'FAIL' if failures else 'PASS'}  {case['name']}  "

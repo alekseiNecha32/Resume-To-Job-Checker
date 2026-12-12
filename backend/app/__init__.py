@@ -11,6 +11,7 @@ from app.blueprints.authorization import auth_bp
 from app.blueprints.api import api_bp
 from app.blueprints.smart import smart_bp
 from .blueprints.stripe import stripe_bp
+from app.blueprints.agent_api import agent_bp
 from openai import OpenAI
 from app.utils.embeddings import get_embedder
 
@@ -53,6 +54,7 @@ def create_app():
     app.register_blueprint(auth_bp)
     app.register_blueprint(export_bp)
     app.register_blueprint(pandoc_export_bp)
+    app.register_blueprint(agent_bp) 
 
     @app.get("/health")
     def health():

@@ -17,3 +17,14 @@ class Trace:
         entry = {"time": datetime.now().isoformat(timespec="seconds"), "event": event, **details}
         with self.path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+class MemoryTrace:
+    """Same as Trace but keeps the steps in a list. Used by the web server, which
+    should not write resume text to disk."""
+
+    def __init__(self):
+        self.events = []
+
+    def log(self, event, **details):
+        self.events.append({"event": event, **details})

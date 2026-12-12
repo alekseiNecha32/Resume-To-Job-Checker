@@ -15,7 +15,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agent.evals import find_failures  # noqa: E402
 from agent.harness import run_agent  # noqa: E402
-from agent.tools import MAX_SUGGESTIONS, TOOL_SCHEMAS, Toolbox, check_suggestion  # noqa: E402
+from agent.scoring import clean_gaps  # noqa: E402
+from agent.tools import (  # noqa: E402
+    MAX_SCORE_CHECKS, MAX_SUGGESTIONS, TOOL_SCHEMAS, Toolbox, check_suggestion,
+)
 from agent.trace import Trace  # noqa: E402
 
 RESUME = "Sam Example\n\nBuilt Python APIs\nCut costs by 40%"
@@ -112,6 +115,17 @@ class GuardrailTests(unittest.TestCase):
     def test_similar_skill_names_are_not_confused(self):
         self.assertIsNotNone(check_suggestion("x", "Used Java", "JavaScript developer"))
 
+    def test_word_copied_from_the_job_is_rejected(self):
+        problem = check_suggestion(
+            "Helped write tests", "Helped write automated tests", "Helped write tests", "Automated testing"
+        )
+        self.assertIn("automated", problem)
+
+    def test_common_words_from_the_job_are_allowed(self):
+        self.assertIsNone(check_suggestion(
+            "Built Python APIs", "Built and tested APIs with Python", RESUME + "\ntested", "Python and APIs with care"
+        ))
+
 
 class ToolTests(unittest.TestCase):
     def setUp(self):
@@ -128,6 +142,11 @@ class ToolTests(unittest.TestCase):
             with self.subTest(name=name, arguments=arguments):
                 self.assertIn("error", self.toolbox.run(name, arguments))
 
+    def test_headings_and_copied_lines_are_refused(self):
+        toolbox = Toolbox("Sam\nSKILLS\nPython, SQL", JOB)
+        self.assertIn("heading", toolbox.save_suggestion(2, "Python, SQL", "r")["error"])
+        self.assertIn("already", toolbox.save_suggestion(1, "Python, SQL", "r")["error"])
+
     def test_find_evidence(self):
         self.assertTrue(self.toolbox.find_evidence("python")["found"])
         self.assertFalse(self.toolbox.find_evidence("kubernetes")["found"])
@@ -140,7 +159,85 @@ class ToolTests(unittest.TestCase):
 
     def test_model_is_offered_exactly_the_tools_that_exist(self):
         self.assertEqual({s["name"] for s in TOOL_SCHEMAS}, set(self.toolbox.tools))
+        self.assertEqual({s["name"] for s in self.toolbox.schemas}, set(self.toolbox.tools))
 
+
+def fake_score(resume, job):
+    """Stands in for the ML model: "Designed" scores higher than "Built"."""
+    return {"score": 70 if "Designed" in resume else 50, "top_gaps": ["kubernetes"]}
+
+
+class ScoreToolTests(unittest.TestCase):
+    def setUp(self):
+        self.toolbox = Toolbox(RESUME, JOB, score_fn=fake_score)
+
+    def test_score_tool_is_only_offered_when_given(self):
+        self.assertNotIn("check_match_score", Toolbox(RESUME, JOB).tools)
+        self.assertEqual({s["name"] for s in self.toolbox.schemas}, set(self.toolbox.tools))
+        self.assertIn("check_match_score", self.toolbox.tools)
+
+    def test_score_includes_saved_suggestions(self):
+        self.assertEqual(self.toolbox.check_match_score()["score"], 50)
+        self.toolbox.save_suggestion(2, "Designed Python APIs", "r")
+        self.assertEqual(self.toolbox.check_match_score()["score"], 70)
+
+    def test_score_checks_are_limited(self):
+        results = [self.toolbox.check_match_score() for _ in range(MAX_SCORE_CHECKS + 1)]
+        self.assertIn("error", results[-1])
+
+    def test_broken_score_returns_an_error(self):
+        def broken(resume, job):
+            raise RuntimeError("model not loaded")
+
+        self.assertIn("error", Toolbox(RESUME, JOB, score_fn=broken).check_match_score())
+
+    def test_agent_uses_the_score_and_returns_the_new_resume(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        model = FakeModel(
+            model_reply(call("check_match_score")),
+            model_reply(call("save_suggestion", line_number=2, new_text="Designed Python APIs", reason="r")),
+            model_reply(call("check_match_score")),
+            model_reply(text="Done. Gaps: Kubernetes"),
+        )
+        result = run_agent(model, RESUME, JOB, Trace(folder.name), score_fn=fake_score)
+        self.assertEqual(result.status, "done")
+        self.assertIn('"score": 70', model.sent[3][-1]["output"])
+        self.assertIn("Designed Python APIs", result.new_resume)
+
+    def test_harness_scores_before_and_after_even_if_the_model_never_checks(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        model = FakeModel(
+            model_reply(call("save_suggestion", line_number=2, new_text="Designed Python APIs", reason="r")),
+            model_reply(text="Done"),
+        )
+        result = run_agent(model, RESUME, JOB, Trace(folder.name), score_fn=fake_score)
+        self.assertEqual((result.score_before, result.score_after), (50, 70))
+        self.assertIn("Starting match score: 50/100", model.sent[0][0]["content"])
+
+    def test_no_scores_without_a_score_function(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        result = run_agent(FakeModel(model_reply(text="Done")), RESUME, JOB, Trace(folder.name))
+        self.assertIsNone(result.score_before)
+
+
+class CleanGapsTests(unittest.TestCase):
+    def test_drops_job_title_words_and_skills_the_resume_has(self):
+        phrases = ["backend engineer", "junior", "flask", "django", "the scheduling", "django"]
+        gaps = clean_gaps(phrases, "Built APIs with Flask", "Junior Backend Engineer")
+        self.assertEqual(gaps, ["django", "scheduling"])
+
+    def test_keeps_the_missing_part_of_a_phrase(self):
+        self.assertEqual(clean_gaps(["docker kubernetes"], "Used Docker", ""), ["kubernetes"])
+
+    def test_keeps_short_skills(self):
+        self.assertEqual(clean_gaps(["ml", "c#"], "x", ""), ["ml", "c#"])
+
+    def test_drops_a_gap_that_is_part_of_a_longer_one(self):
+        gaps = clean_gaps(["automated", "automated testing", "kafka"], "x", "")
+        self.assertEqual(gaps, ["automated testing", "kafka"])
 
 class EvalTests(unittest.TestCase):
     CASE = {"min_suggestions": 1, "must_report": ["Kafka"], "never_claim": ["Kafka"]}
