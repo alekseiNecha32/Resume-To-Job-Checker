@@ -7,6 +7,9 @@ import logging
 logger = logging.getLogger(__name__)
 auth_bp = Blueprint("auth_api", __name__, url_prefix="/api")
 
+# Free credits a new user gets once, when their profile is first created.
+STARTER_CREDITS = 5
+
 def _get_supabase():
     load_dotenv()
     url = os.getenv("SUPABASE_URL")
@@ -58,13 +61,13 @@ def create_profile():
         if isinstance(raw, list) and raw:
             return jsonify({"error": "profile_exists"}), 409
 
-        row = {"user_id": uid, "email": email, "credits": 10, "avatar_url": None}
+        row = {"user_id": uid, "email": email, "credits": STARTER_CREDITS, "avatar_url": None}
         try:
             supabase.table("profiles").upsert(row, on_conflict="user_id").execute()
         except TypeError:
             supabase.table("profiles").upsert(row).execute()
 
-        return jsonify({"user_id": uid, "email": email, "credits": 10, "avatar_url": None}), 200
+        return jsonify({"user_id": uid, "email": email, "credits": STARTER_CREDITS, "avatar_url": None}), 200
     except Exception:
         traceback.print_exc()
         return jsonify({"error": "internal_server_error"}), 500
