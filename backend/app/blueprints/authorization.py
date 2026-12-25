@@ -39,6 +39,26 @@ def _resolve_user(supabase, token):
         return user.get("id"), user.get("email"), user.get("user_metadata") or {}
     return getattr(user, "id", None), getattr(user, "email", None), getattr(user, "user_metadata", {}) or {}
 
+def _create_starter_profile(supabase, uid, email, columns):
+    """Creates a missing profile with STARTER_CREDITS and returns it.
+
+    Uses insert, never upsert, so an existing profile is never overwritten. If two
+    requests race, the second insert fails and the row the first one made is read back.
+    The email parameter is unused because the table has no email column.
+    """
+    try:
+        # Only columns the profiles table has (it has no email column).
+        supabase.table("profiles").insert(
+            {"user_id": uid, "credits": STARTER_CREDITS, "avatar_url": None}
+        ).execute()
+        logger.info("Created profile with %s starter credits", STARTER_CREDITS)
+    except Exception:
+        logger.warning("Starter profile insert failed (probably already exists)", exc_info=True)
+    res = supabase.table("profiles").select(columns).eq("user_id", uid).limit(1).execute()
+    raw = res.get("data") if isinstance(res, dict) else getattr(res, "data", None)
+    return raw[0] if isinstance(raw, list) and raw else {}
+
+
 @auth_bp.post("/auth/create_profile")
 def create_profile():
     """Create profile once after signup with starter credits (no full_name)."""
@@ -61,7 +81,8 @@ def create_profile():
         if isinstance(raw, list) and raw:
             return jsonify({"error": "profile_exists"}), 409
 
-        row = {"user_id": uid, "email": email, "credits": STARTER_CREDITS, "avatar_url": None}
+        # The profiles table has no email column, so it must not be in the row.
+        row = {"user_id": uid, "credits": STARTER_CREDITS, "avatar_url": None}
         try:
             supabase.table("profiles").upsert(row, on_conflict="user_id").execute()
         except TypeError:
@@ -91,9 +112,16 @@ def me():
         if not uid:
             return jsonify({"error": "unauthorized"}), 401
 
-        res = supabase.table("profiles").select("credits, avatar_url, subscription_id, subscription_status, subscription_period_end").eq("user_id", uid).limit(1).execute()
+        columns = "credits, avatar_url, subscription_id, subscription_status, subscription_period_end"
+        res = supabase.table("profiles").select(columns).eq("user_id", uid).limit(1).execute()
         raw = res.get("data") if isinstance(res, dict) else getattr(res, "data", None)
         row = raw[0] if isinstance(raw, list) and raw else {}
+
+        if not row:
+            # First visit after signup: create the profile with the free starter credits.
+            # The website only called create_profile on a 404, which /me never returned,
+            # so new users were left with 0 credits.
+            row = _create_starter_profile(supabase, uid, email, columns)
 
         return jsonify({
             "user_id": uid,
