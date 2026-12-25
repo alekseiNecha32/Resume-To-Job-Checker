@@ -56,19 +56,19 @@ SECRET_KEY=change-me
 
 Backend
 ```
-cd backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-# Either set env vars in PowerShell or keep them in backend/.env
+1. cd backend
+2. source .venv/Scripts/activate
+3. python -m app
+
+
 python run.py  # or: flask run --host 127.0.0.1 --port 5000
 ```
 
 Frontend
 ```
-cd frontend
-npm install
-npm run dev
+1. cd frontend
+2. npm install
+3. npm run dev
 ```
 
 Open http://127.0.0.1:5173 and test. The frontend will call `http://127.0.0.1:5000/api`.
